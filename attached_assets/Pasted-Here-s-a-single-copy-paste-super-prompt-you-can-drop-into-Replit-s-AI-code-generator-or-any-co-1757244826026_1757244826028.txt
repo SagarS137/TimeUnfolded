@@ -1,0 +1,276 @@
+Here’s a single, copy-paste **super-prompt** you can drop into Replit’s AI code generator (or any codegen model) to scaffold and implement the entire **History Alive** app end-to-end in \~one go.
+
+---
+
+## 🔧 Super-Prompt for Replit Codegen
+
+**Goal**: Build a working MVP called **History Alive** in Replit that lets a user enter a historical event, then generates **4 comic-illustrated scenes** (Before / During / Turning Point / Aftermath) with **1–2 line captions** and **voice narration** for each scene.
+**Frontend**: Streamlit (single public port).
+**Backend**: FastAPI (runs on localhost in a background thread so Streamlit can be the single exposed server on Replit).
+**Image model**: Gemini 2.5 Flash Image Preview (**Nano Banana**) via HTTP API.
+**Narration**: ElevenLabs TTS.
+**Runtime**: Python 3.11+.
+**Deployment**: Replit (single run command).
+**Resilience**: Provide graceful fallbacks if API keys are missing (use placeholders so the demo still works).
+
+---
+
+### 1) Create the repo structure
+
+```
+.
+├─ start.py                       # boots FastAPI in a thread, then launches Streamlit
+├─ requirements.txt
+├─ .replit
+├─ replit.nix                     # if needed for Replit's nix env
+├─ .env.example
+├─ backend/
+│  ├─ __init__.py
+│  └─ main.py                     # FastAPI app: /generate_event
+├─ services/
+│  ├─ __init__.py
+│  ├─ gemini_client.py            # Nano Banana image+text calls
+│  └─ elevenlabs_client.py        # TTS helper
+├─ prompts/
+│  ├─ image_prompts.py            # prompt templates for 4 scenes
+│  └─ caption_prompts.py          # caption template
+├─ frontend/
+│  ├─ __init__.py
+│  └─ app.py                      # Streamlit UI
+├─ utils/
+│  ├─ __init__.py
+│  └─ io.py                       # base64/file utilities
+└─ README.md
+```
+
+---
+
+### 2) Implement **requirements.txt**
+
+Include only what’s needed:
+
+```
+fastapi==0.115.0
+uvicorn==0.30.6
+pydantic==2.9.2
+httpx==0.27.2
+python-multipart==0.0.9
+streamlit==1.38.0
+elevenlabs==1.5.0
+```
+
+---
+
+### 3) Implement **.env.example**
+
+```
+GEMINI_API_KEY=your_gemini_key_here
+GEMINI_BASE_URL=https://GENERATE_YOUR_NANO_BANANA_ENDPOINT   # placeholder
+ELEVENLABS_API_KEY=your_elevenlabs_key_here
+VOICE_ID=Rachel    # or any available voice id/name
+BACKEND_HOST=127.0.0.1
+BACKEND_PORT=8000
+STREAMLIT_PORT=3000
+```
+
+Load from environment in code; never hard-code secrets.
+
+---
+
+### 4) Implement **prompts/image\_prompts.py**
+
+Provide **4** clear, reusable prompt templates (comic-style, historically grounded):
+
+```python
+SCENES = [
+    ("Before", "Generate a comic-style illustration that sets the context BEFORE the event: {event}. Show period-appropriate clothing, architecture, and ambient mood. Emphasize foreshadowing and everyday life just prior to the event. Stylize as clean comic panels, bold linework, cel shading."),
+    ("During", "Generate a comic-style illustration DURING the event: {event}. Depict the central action and crowd energy. Keep historically accurate details (signage, attire, vehicles). Stylize as dynamic comic panel with motion lines and strong contrasts."),
+    ("Turning Point", "Generate a comic-style illustration of the TURNING POINT in {event}: focus on the decisive moment that changed outcomes. Maintain period accuracy while maximizing dramatic composition and focal subject."),
+    ("Aftermath", "Generate a comic-style illustration of the AFTERMATH of {event}: show consequences and public emotion (relief, celebration, grief, rebuilding). Include relevant artifacts or symbols from the period.")
+]
+```
+
+---
+
+### 5) Implement **prompts/caption\_prompts.py**
+
+Short factual captions (1–2 lines), grounded and neutral:
+
+```python
+CAPTION_TEMPLATE = (
+    "Write a single, historically grounded, 1–2 sentence caption for the {scene} stage of '{event}'. "
+    "Avoid dates unless widely accepted; no speculation; neutral tone."
+)
+```
+
+---
+
+### 6) Implement **services/gemini\_client.py**
+
+* Provide two functions:
+
+  * `generate_image_b64(scene_prompt: str) -> str`  (base64 PNG/JPEG)
+  * `generate_caption(scene_name: str, event: str) -> str`
+* Call the Gemini Nano Banana HTTP endpoint using `httpx` with `GEMINI_API_KEY`.
+* **If the API key or endpoint is missing**, return:
+
+  * an embedded placeholder image (e.g., generate a simple SVG or use a deterministic base64 “placeholder panel” with the scene name on it),
+  * a safe fallback caption like `"Before: Context panel placeholder for {event}."`
+
+**Note**: Use POST to `GEMINI_BASE_URL` with JSON like:
+
+```json
+{
+  "task": "image_generate",
+  "prompt": "…scene prompt…",
+  "size": "1024x1024",
+  "style": "comic"
+}
+```
+
+…and for captions:
+
+```json
+{
+  "task": "text_generate",
+  "prompt": "…caption prompt…"
+}
+```
+
+(Keep these payloads easily tweakable; the exact Nano Banana schema may differ — code defensively and parse accordingly.)
+
+---
+
+### 7) Implement **services/elevenlabs\_client.py**
+
+* Function: `synthesize_tts(text: str, voice_id: str | None = None) -> bytes`
+* Use `ELEVENLABS_API_KEY`. If missing, return a **1-second silent WAV/MP3** (generate via Python `wave` or return `b""` and handle silently in UI).
+* Save TTS to temp file or return bytes directly.
+
+---
+
+### 8) Implement **backend/main.py** (FastAPI)
+
+* POST `/generate_event`
+  **Request**: `{"event": "Fall of Berlin Wall"}`
+  **Response**:
+
+  ```json
+  {
+    "event": "Fall of Berlin Wall",
+    "panels": [
+      {
+        "scene": "Before",
+        "image_b64": "<base64>",
+        "caption": "…",
+        "audio_b64": "<base64 mp3>"
+      },
+      { "scene": "During", ... },
+      { "scene": "Turning Point", ... },
+      { "scene": "Aftermath", ... }
+    ]
+  }
+  ```
+
+* For each scene, build the scene prompt (from `prompts.image_prompts.SCENES`), call Gemini for image, call Gemini for caption (using `caption_prompts.CAPTION_TEMPLATE`), then call ElevenLabs for TTS, base64 the bytes.
+
+* Add simple `GET /healthz` returning `{"ok": true}`.
+
+* Use `pydantic` models for request/response.
+
+---
+
+### 9) Implement **frontend/app.py** (Streamlit)
+
+* Page title: **History Alive — AI Comic Timelines**
+
+* Input: text box with default `"Fall of Berlin Wall (1989)"`
+
+* Button: **Generate**
+
+* On click:
+
+  * POST to `http://127.0.0.1:8000/generate_event`
+  * Show spinner while waiting.
+  * Render **2×2 grid** of panels:
+
+    * Comic image (decode base64)
+    * Scene label + caption
+    * Play button for audio (use `st.audio` with bytes)
+
+* Add a small “About & Credits” expander.
+
+* **If backend unavailable**: Show a friendly error and provide a **Local Demo** toggle that calls a small local stub returning four placeholder panels (so judges can still see UX).
+
+---
+
+### 10) Implement **utils/io.py**
+
+* Helpers to base64 encode/decode images and audio (`image_bytes_to_b64`, `audio_bytes_to_b64`).
+* A helper to generate a placeholder PNG with the scene name using PIL (if no Gemini key).
+
+---
+
+### 11) Implement **start.py** (run both services cleanly in Replit)
+
+* Start FastAPI **inside a background thread** on `127.0.0.1:8000` using `uvicorn.Server` programmatically.
+* After backend boots, launch Streamlit **programmatically** on `STREAMLIT_PORT` (e.g., 3000) using:
+
+  ```python
+  from streamlit.web import bootstrap
+  bootstrap.run("frontend/app.py", "", [], {})
+  ```
+* Ensure logs are visible and Ctrl-C shuts down both.
+
+---
+
+### 12) Implement **.replit**
+
+Make Streamlit the single exposed port by running `python start.py`.
+
+```
+run = "python -m pip install -r requirements.txt && python start.py"
+```
+
+(If Replit uses nix, include `replit.nix` with Python and system libs.)
+
+---
+
+### 13) Implement **README.md**
+
+Include:
+
+* What the app does (1 paragraph).
+* Quickstart:
+
+  * Create `.env` from `.env.example`.
+  * Put API keys.
+  * Click **Run**.
+* Notes on fallbacks if keys are missing.
+* Where to tweak prompts.
+* Known limitations (Nano Banana endpoint schema may differ; adjust `services/gemini_client.py`).
+
+---
+
+### 14) Acceptance Criteria
+
+* Running the Replit project boots Streamlit on a public URL; backend FastAPI runs locally at 127.0.0.1:8000.
+* Entering an event and clicking **Generate** returns 4 panels in a 2×2 grid with:
+
+  * Images (real from Gemini if keys present; otherwise readable placeholders),
+  * Captions (real from Gemini text; otherwise fallback),
+  * Audio buttons (real TTS from ElevenLabs; otherwise silent/no-op but no crash).
+* Code is modular, readable, with clear places to tweak prompts.
+* No secrets committed; uses environment variables.
+
+---
+
+### 15) Prompt Quality & Safety
+
+* Image prompts must **emphasize comic style** and **period accuracy** without depicting graphic violence; neutral, educational tone.
+* Captions must be short, factual, non-speculative.
+* Handle API errors gracefully (timeouts, non-200s) with user-visible messages.
+
+---
+
+**Now generate all files with complete code** following the structure and instructions above.
